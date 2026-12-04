@@ -165,36 +165,49 @@ class PipelineExecutionResult:
 
 
 def get_maven_executable() -> Optional[str]:
-    """Resolve the Maven executable path across environments."""
-    if settings.MAVEN_HOME:
-        for candidate in [
-            os.path.join(settings.MAVEN_HOME, "bin", "mvn.cmd"),
-            os.path.join(settings.MAVEN_HOME, "bin", "mvn.bat"),
-            os.path.join(settings.MAVEN_HOME, "bin", "mvn"),
-        ]:
-            if os.path.isfile(candidate):
+    """Resolve the Maven executable path across environments (Windows vs Linux/Docker)."""
+    is_windows = os.name == "nt"
+    maven_home = settings.MAVEN_HOME or os.environ.get("MAVEN_HOME", "")
+
+    if maven_home:
+        candidates = (
+            [
+                os.path.join(maven_home, "bin", "mvn.cmd"),
+                os.path.join(maven_home, "bin", "mvn.bat"),
+                os.path.join(maven_home, "bin", "mvn"),
+            ]
+            if is_windows
+            else [os.path.join(maven_home, "bin", "mvn")]
+        )
+        for candidate in candidates:
+            if os.path.isfile(candidate) and (is_windows or os.access(candidate, os.X_OK)):
                 return candidate
 
-    which_mvn = shutil.which("mvn") or shutil.which("mvn.cmd") or shutil.which("mvn.bat")
+    which_mvn = (
+        shutil.which("mvn.cmd") or shutil.which("mvn.bat") or shutil.which("mvn")
+        if is_windows
+        else shutil.which("mvn")
+    )
     if which_mvn:
         return which_mvn
 
-    user_home = os.path.expanduser("~")
-    for p in [
-        os.path.join(user_home, "scoop", "apps", "maven", "current", "bin", "mvn.cmd"),
-        os.path.join(user_home, "scoop", "shims", "mvn.cmd"),
-    ]:
-        if os.path.isfile(p):
-            return p
+    if is_windows:
+        user_home = os.path.expanduser("~")
+        for p in [
+            os.path.join(user_home, "scoop", "apps", "maven", "current", "bin", "mvn.cmd"),
+            os.path.join(user_home, "scoop", "shims", "mvn.cmd"),
+        ]:
+            if os.path.isfile(p):
+                return p
 
-    for prog in [
-        os.environ.get("ProgramFiles", "C:\\Program Files"),
-        os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)"),
-    ]:
-        for sub in ["Maven", "apache-maven"]:
-            candidate = os.path.join(prog, sub, "bin", "mvn.cmd")
-            if os.path.isfile(candidate):
-                return candidate
+        for prog in [
+            os.environ.get("ProgramFiles", "C:\\Program Files"),
+            os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+        ]:
+            for sub in ["Maven", "apache-maven"]:
+                candidate = os.path.join(prog, sub, "bin", "mvn.cmd")
+                if os.path.isfile(candidate):
+                    return candidate
 
     return None
 
