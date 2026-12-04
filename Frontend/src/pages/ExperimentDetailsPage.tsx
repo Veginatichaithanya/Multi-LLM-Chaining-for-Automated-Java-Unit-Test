@@ -333,20 +333,31 @@ export function ExperimentDetailsPage() {
   useEffect(() => { load(); }, [load]);
 
 
+  const getStages = useCallback((cfg: string): Stage[] => {
+    if (cfg === 'gemini_only' || cfg === 'gemini') return STAGES_GEMINI_ONLY;
+    if (cfg === 'openrouter_only' || cfg === 'openrouter') return STAGES_OPENROUTER_ONLY;
+    return STAGES_CHAINED;
+  }, []);
+
   // Poll while running
   useEffect(() => {
     if (!experiment) return;
     if (experiment.status === 'running') {
-      const interval = setInterval(() => load(true), 5000);
+      const interval = setInterval(() => load(true), 4000);
       return () => clearInterval(interval);
     }
-  }, [experiment, load]);
-
-  const getStages = (cfg: string): Stage[] => {
-    if (cfg === 'gemini_only' || cfg === 'gemini') return STAGES_GEMINI_ONLY;
-    if (cfg === 'openrouter_only' || cfg === 'openrouter') return STAGES_OPENROUTER_ONLY;
-    return STAGES_CHAINED;
-  };
+    if (running && (experiment.status === 'completed' || experiment.status === 'failed')) {
+      if (stageIntervalRef.current) clearInterval(stageIntervalRef.current);
+      if (experiment.status === 'failed') {
+        setStageFailed(true);
+        setRunError(experiment.error_message || 'Experiment execution failed');
+      } else {
+        const stages = getStages(experiment.configuration);
+        setStageIndex(stages.length - 1);
+      }
+      setRunning(false);
+    }
+  }, [experiment, load, running, getStages]);
 
   const handleRun = useCallback(async () => {
     if (!experiment) return;
@@ -366,21 +377,24 @@ export function ExperimentDetailsPage() {
     }, 4500);
 
     try {
-      await experimentApi.run(experiment.id);
-      // Stop animation at final stage
-      if (stageIntervalRef.current) clearInterval(stageIntervalRef.current);
-      setStageIndex(stages.length - 1);
-      // Reload to get real results
-      await load(true);
+      const res = await experimentApi.run(experiment.id);
+      if (res.status === 'running') {
+        // Background execution started; polling useEffect will finish when completed/failed
+        await load(true);
+      } else {
+        if (stageIntervalRef.current) clearInterval(stageIntervalRef.current);
+        setStageIndex(stages.length - 1);
+        await load(true);
+        setRunning(false);
+      }
     } catch (e: unknown) {
       if (stageIntervalRef.current) clearInterval(stageIntervalRef.current);
       setStageFailed(true);
       setRunError(e instanceof Error ? e.message : 'Experiment execution failed');
       await load(true);
-    } finally {
       setRunning(false);
     }
-  }, [experiment, load]);
+  }, [experiment, load, getStages]);
 
   // Auto-run if navigated here with ?autorun=1 and experiment is not started yet
   useEffect(() => {

@@ -12,10 +12,10 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.middleware.auth_middleware import get_current_user
 from app.models.user import User
 from app.schemas.experiment import (
@@ -99,26 +99,47 @@ def get_experiment(
     return ExperimentDetailOut.model_validate(exp)
 
 
+def _run_experiment_bg(exp_id: str, user_id: str, source_id: Optional[str]) -> None:
+    """Execute experiment in a dedicated DB session so long runs never hit HTTP proxy timeouts."""
+    bg_db = SessionLocal()
+    try:
+        ExperimentService.run_experiment(
+            db=bg_db,
+            exp_id=exp_id,
+            user_id=user_id,
+            source_id=source_id,
+        )
+    except Exception:
+        pass
+    finally:
+        bg_db.close()
+
+
 @router.post(
     "/{experiment_id}/run",
     response_model=ExperimentDetailOut,
-    summary="Run an experiment sequentially",
+    summary="Run an experiment in the background",
 )
 def run_experiment(
     experiment_id: str,
+    background_tasks: BackgroundTasks,
     payload: RunExperimentRequest = RunExperimentRequest(),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ExperimentDetailOut:
+    from datetime import datetime, timezone
+
     try:
-        ExperimentService.get_experiment_or_raise(db, experiment_id, current_user.id)
+        exp = ExperimentService.get_experiment_or_raise(db, experiment_id, current_user.id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
-    exp = ExperimentService.run_experiment(
-        db=db,
-        exp_id=experiment_id,
-        user_id=current_user.id,
-        source_id=payload.source_id,
-    )
+    if exp.status != "running":
+        exp.status = "running"
+        exp.error_message = None
+        exp.started_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(exp)
+        background_tasks.add_task(_run_experiment_bg, experiment_id, current_user.id, payload.source_id)
+
     return ExperimentDetailOut.model_validate(exp)
