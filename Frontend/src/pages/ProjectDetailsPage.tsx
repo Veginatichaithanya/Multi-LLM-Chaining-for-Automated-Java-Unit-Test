@@ -159,6 +159,7 @@ export const ProjectDetailsPage: React.FC = () => {
   const [expIterations, setExpIterations] = useState<number>(3);
   const [isCreatingExperiment, setIsCreatingExperiment] = useState<boolean>(false);
   const [runningExperimentId, setRunningExperimentId] = useState<string | null>(null);
+  const [benchmarkNowMs, setBenchmarkNowMs] = useState<number>(() => Date.now());
   const [experimentError, setExperimentError] = useState<string | null>(null);
   const [showNewExperimentForm, setShowNewExperimentForm] = useState<boolean>(false);
 
@@ -252,6 +253,27 @@ export const ProjectDetailsPage: React.FC = () => {
   useEffect(() => {
     loadProjectData();
   }, [loadProjectData]);
+
+  // Live 1s timer & 4s polling while any project benchmark experiment is running
+  const hasRunningBenchmark = projectExperiments.some(
+    (e) => e.status === 'running' || runningExperimentId === e.id
+  );
+  useEffect(() => {
+    if (!hasRunningBenchmark || !projectId) return;
+    const tickTimer = setInterval(() => setBenchmarkNowMs(Date.now()), 1000);
+    const pollTimer = setInterval(async () => {
+      try {
+        const updated = await experimentApi.list(projectId);
+        setProjectExperiments(updated);
+      } catch {
+        // Ignore transient poll error
+      }
+    }, 4000);
+    return () => {
+      clearInterval(tickTimer);
+      clearInterval(pollTimer);
+    };
+  }, [hasRunningBenchmark, projectId]);
 
   // Load analysis whenever selected source changes
   const handleSelectSource = async (sourceId: string) => {
@@ -3460,12 +3482,23 @@ public class Calculator {
                               <td className="py-3 px-3 font-bold text-teal-700 dark:text-teal-400">
                                 {exp.branch_coverage != null ? `${exp.branch_coverage.toFixed(1)}%` : '—'}
                               </td>
-                              <td className="py-3 px-3 text-slate-600 dark:text-slate-400">
-                                {!exp.execution_time_ms
-                                  ? '—'
-                                  : exp.execution_time_ms < 1000
-                                  ? `${exp.execution_time_ms}ms`
-                                  : `${(exp.execution_time_ms / 1000).toFixed(1)}s`}
+                              <td className="py-3 px-3 text-slate-600 dark:text-slate-400 tabular-nums">
+                                {isThisRunning ? (
+                                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold">
+                                    <Clock className="w-3 h-3 animate-pulse" />
+                                    {(() => {
+                                      const startMs = exp.started_at ? new Date(exp.started_at).getTime() : benchmarkNowMs;
+                                      const sec = Math.max(0, Math.floor((benchmarkNowMs - startMs) / 1000));
+                                      return `${sec}s`;
+                                    })()}
+                                  </span>
+                                ) : !exp.execution_time_ms ? (
+                                  '—'
+                                ) : exp.execution_time_ms < 1000 ? (
+                                  `${exp.execution_time_ms}ms`
+                                ) : (
+                                  `${(exp.execution_time_ms / 1000).toFixed(1)}s`
+                                )}
                               </td>
                               <td className="py-3 px-3 text-right">
                                 <div className="inline-flex items-center justify-end gap-2">

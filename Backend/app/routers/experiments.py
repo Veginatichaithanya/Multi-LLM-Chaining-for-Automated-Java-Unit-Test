@@ -53,6 +53,25 @@ def create_experiment(
         )
 
 
+def _expire_stale_running(db: Session, exps: List[Any]) -> None:
+    """Mark experiments stuck in 'running' for >4 minutes (e.g. server restart) as failed so users can retry."""
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    dirty = False
+    for exp in exps:
+        if exp.status == "running" and exp.started_at:
+            started = exp.started_at
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            if (now - started).total_seconds() > 240:
+                exp.status = "failed"
+                exp.error_message = "Execution timed out or was interrupted by server restart. Click Run to retry."
+                dirty = True
+    if dirty:
+        db.commit()
+
+
 @router.get("", response_model=List[ExperimentOut], summary="List all experiments for current user")
 def list_experiments(
     project_id: Optional[str] = None,
@@ -60,6 +79,7 @@ def list_experiments(
     current_user: User = Depends(get_current_user),
 ) -> List[ExperimentOut]:
     exps = ExperimentService.list_experiments(db, current_user.id, project_id=project_id)
+    _expire_stale_running(db, exps)
     return [ExperimentOut.model_validate(e) for e in exps]
 
 
@@ -96,6 +116,7 @@ def get_experiment(
         exp = ExperimentService.get_experiment_or_raise(db, experiment_id, current_user.id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    _expire_stale_running(db, [exp])
     return ExperimentDetailOut.model_validate(exp)
 
 
